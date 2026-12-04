@@ -84,5 +84,11 @@
         }
       ]
     }
+  ],
+  "crons": [
+    {
+      "path": "/api/push?keepalive=1",
+      "schedule": "17 9 * * *"
+    }
   ]
 }

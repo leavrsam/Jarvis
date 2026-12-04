@@ -25,6 +25,8 @@ import { requireSession } from './_lib/session.js';
 const hudLimiter = createRateLimiter(30);
 const notifyLimiter = createRateLimiter(60);
 const notifyFailures = createRateLimiter(10); // wrong secrets
+const keepaliveLimiter = createRateLimiter(10);
+const KEEPALIVE_KEY = 'jarvis:push:keepalive';
 const STORE_KEY = 'jarvis:push:subscriptions';
 const MAX_DEVICES = 20;
 const MAX_BODY = 16_000;
@@ -237,9 +239,53 @@ function missingConfig() {
   return missing;
 }
 
+// ---------------------------------------------------------------------------- keep-alive
+
+/**
+ * GET /api/push?keepalive=1 from Vercel Cron (see "crons" in vercel.json), once a day. Free
+ * Upstash databases with no traffic for a few weeks get archived; this touches the device-list
+ * store so it never looks idle. Answers only { ok }. With CRON_SECRET set in Vercel (Vercel then
+ * sends it as "Authorization: Bearer ..."), that secret is required; without it, only requests
+ * that look like Vercel Cron are accepted (harmless either way: nothing is returned or changed
+ * beyond a timestamp).
+ */
+export function isKeepaliveRequest(req) {
+  if (req.method !== 'GET') return false;
+  if (req.query && String(req.query.keepalive) === '1') return true; // Vercel's parsed query
+  try {
+    return new URL(req.url || '', 'http://localhost').searchParams.get('keepalive') === '1';
+  } catch {
+    return false;
+  }
+}
+
+async function handleKeepalive(req, res) {
+  const cronSecret = (process.env.CRON_SECRET || '').trim();
+  const auth = header(req, 'Authorization').replace(/^Bearer\s+/i, '');
+  const fromCron = cronSecret
+    ? auth.length > 0 && createHash('sha256').update(auth).digest().equals(createHash('sha256').update(cronSecret).digest())
+    : /^vercel-cron\//i.test(header(req, 'User-Agent'));
+  if (!fromCron) return sendJson(res, 401, { error: 'unauthorized' });
+  if (keepaliveLimiter(clientIp(req))) return sendJson(res, 429, { error: 'rate_limited' });
+  if (!storeConfig()) return sendJson(res, 200, { ok: false, reason: 'store_not_configured' });
+  try {
+    // A real read and a tiny write, so the database counts as in use
+    await redis(['HLEN', STORE_KEY]);
+    await redis(['SET', KEEPALIVE_KEY, new Date().toISOString()]);
+    return sendJson(res, 200, { ok: true });
+  } catch (err) {
+    console.warn('[/api/push] keep-alive failed:', err?.message || err);
+    return sendJson(res, 502, { ok: false, error: err?.code || 'store_error' });
+  }
+}
+
 // ---------------------------------------------------------------------------- handler
 
 export default async function handler(req, res) {
+  // Daily keep-alive from Vercel Cron (checked first: with CRON_SECRET set, it carries an
+  // Authorization header that would otherwise look like an n8n notification)
+  if (isKeepaliveRequest(req)) return handleKeepalive(req, res);
+
   const given = header(req, 'X-Jarvis-Key') || header(req, 'Authorization').replace(/^Bearer\s+/i, '');
 
   // ---- From n8n / scripts: send a notification

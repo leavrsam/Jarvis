@@ -410,6 +410,13 @@ automatically.
    `JARVIS_WEBHOOK_SECRET`).
 4. Redeploy, then turn notifications on in Settings on each device and press **Send test**.
 
+**Keeping the free database alive:** Upstash archives free databases that get no traffic for a
+few weeks. A Vercel Cron job (`crons` in `vercel.json`) calls `/api/push?keepalive=1` once a day
+(about 09:17 UTC), which reads and writes one tiny key so the store never looks idle. If you set
+`CRON_SECRET` in Vercel, Vercel sends it with the call and it's checked; without it, only calls
+that come from Vercel Cron are accepted. Vercel → project → **Settings → Cron Jobs** shows it and
+has a **Run** button.
+
 `/api/push` (HUD: same-origin, login, 30/min) lists, adds and removes devices and sends tests;
 `/api/notify` (secret, 60/min, 10 wrong secrets/min per IP) sends.
 
